@@ -14,14 +14,18 @@ def git(*args):
     return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
 
 
-def page_secrets():
-    # People sign in through Cloudflare Access now (cloudflare D1/P3); the only Worker secret is the API bearer.
-    path = Path.home() / '.config/steward/pages.env'
+def env_file(path):
     values = {}
     for line in path.read_text().splitlines():
         key, sep, value = line.partition('=')
         if sep:
             values[key.strip()] = value.strip().strip('"\'')
+    return values
+
+
+def page_secrets():
+    # People sign in through Cloudflare Access now (cloudflare D1/P3); the only Worker secret is the API bearer.
+    values = env_file(Path.home() / '.config/steward/pages.env')
     if not values.get('STEWARD_PAGES_TOKEN'):
         raise SystemExit('Pages token unavailable')
     return {'STEWARD_PAGES_TOKEN': values['STEWARD_PAGES_TOKEN']}
@@ -41,12 +45,16 @@ def main():
         archive = subprocess.check_output(['git', '-C', str(repo), 'archive', sha, 'edge'])
         subprocess.run(['tar', '-x', '-C', build], input=archive, check=True)
         project = Path(build) / 'edge'
+        # wrangler.toml is export-ignore (private deployment config), so archive leaves it out; take it from the commit.
+        (project / 'wrangler.toml').write_text(git('show', sha + ':edge/wrangler.toml') + '\n')
         # Locked dependency install, without lifecycle scripts or credentials.
         clean = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'LANG')}
         subprocess.run(['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], cwd=project, env=clean, check=True)
         subprocess.run(['npm', 'test'], cwd=project, env=clean, check=True)
         cli = ['node', str(project / 'node_modules/wrangler/bin/wrangler.js')]
         env = dict(os.environ, WRANGLER_SEND_METRICS='false')
+        if not env.get('CLOUDFLARE_API_TOKEN'):  # the deploy token (cloudflare P2), read as rss-edge's bin/deploy does
+            env['CLOUDFLARE_API_TOKEN'] = env_file(Path.home() / '.config/agent-secrets/credentials.env')['CLOUDFLARE_API_TOKEN']
         # Secrets go up with the code: no version is ever live with the old ones (cloudflare D1/P1).
         # The file lives in the build directory (0600) and is removed with it; omitted secrets are kept.
         secrets_file = Path(build) / 'secrets.json'

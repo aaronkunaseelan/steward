@@ -3,9 +3,8 @@ name = "steward"
 main = "worker.mjs"
 compatibility_date = "2026-10-01"
 # People reach pages only at the canonical host, behind Cloudflare Access.
-# workers.dev stays on while old page links (28-day life) are still in Telegram: there it 301s people to the
-# canonical host and serves only /_api/ (bearer).
-workers_dev = true
+# workers.dev off since 1 Dec 2026: the old page links (28-day life) have expired; the canonical host serves /_api/ too.
+workers_dev = false
 routes = [{ pattern = "<pages host>/*", custom_domain = true }]
 # Old versions keep the secrets they were uploaded with; their preview URLs would outlive a rotation.
 preview_urls = false

@@ -380,7 +380,7 @@ def steward_doc(db, now, settings, data=None):
         {'kind': 'funnel', 'layer': 'intent', 'title': 'Your attention', 'sub': 'today · filtered down', 'note': 'Bar length is the square root of the count, so small numbers stay visible.',
          'steps': [['signals seen', signals, 'Calendar, gsd, qmd, machine reads today'],
                    ['wakes', wakes, 'Times the gate judged something new enough to think about'],
-                   ['decisions', by.get('model', 0), f"Changes Steward made (you made {by.get('owner', 0)})"],
+                   ['changes', by.get('model', 0), f"Changes Steward wrote to your calendar and plan (its change log); you made {by.get('owner', 0)}"],
                    ['told you', len(sent), 'Messages sent today'],
                    ['interrupted', buzzes, 'Explicit interrupts sent with sound within the daily cap']]},
         {'kind': 'chips', 'layer': 'intent', 'title': 'Recurring jobs', 'cap': RETIRED_JOB_CAP,

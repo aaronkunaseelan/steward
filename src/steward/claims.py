@@ -9,14 +9,19 @@ import json
 import re
 
 from . import messages
+from .calendar_b import deadlines
 from .memory import local_day
 from .settings import local_zone
+from .timing import planning_end
 
 WEEKDAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
+MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
 
 NO_FINDS = re.compile(r'\bno (?:new )?finds\b', re.I)
 FINDS_COUNT = re.compile(r'\b(\d+) finds? tonight\b', re.I)
 AHEAD = re.compile(r"Can['’]t see: calendar after (" + '|'.join(WEEKDAYS) + r')\b')
+AHEAD_DATED = re.compile(r"Can['’]t see: calendar after (\d{4}-\d{2}-\d{2}|\d{1,2} (?:"
+                         + '|'.join(MONTHS) + r')(?: \d{4})?)\b')
 NO_MEETINGS = re.compile(r'no[- ]meetings', re.I)
 DUE = re.compile(r'\bdue (' + '|'.join(WEEKDAYS) + r')(?: (\d{1,2}))?\b')
 PAST_TENSE = re.compile(r'\b(?:was|were|overdue|past)\b', re.I)
@@ -75,6 +80,21 @@ def month_date(today, number, name):
     return None
 
 
+def stated_date(today, text):
+    """'2028-11-27', '27 Nov 2028' or '27 Nov' (its next occurrence); None when it is no real date."""
+    try:
+        if '-' in text:
+            return date.fromisoformat(text)
+        number, name, *year = text.split()
+        month = MONTHS.index(name) + 1
+        if year:
+            return date(int(year[0]), month, int(number))
+        found = date(today.year, month, int(number))
+        return found if found >= today else date(today.year + 1, month, int(number))
+    except ValueError:
+        return None
+
+
 def finds(db, visible, now):
     sent = messages.finds_since(db, messages.evening_cutoff(now))
     waiting = messages.queued(db)
@@ -87,16 +107,25 @@ def finds(db, visible, now):
 
 
 def coverage(db, visible, now):
+    days = [weekday_date(now, name) for name in AHEAD.findall(visible)]
+    found = []
+    dated = [day for day in (stated_date(local_day(now), text) for text in AHEAD_DATED.findall(visible))
+             if day is not None]
+    if dated:
+        end = planning_end(now, local_zone(), deadlines(db, now))
+        found = [f'coverage: the calendar beyond the planning window (ends {end:%a %d %b %Y}) '
+                 'is not an unknown; drop the line' for day in dated if day > end.date()]
+        days += [day for day in dated if day <= end.date()]
     reading = sense(db, 'calendars')
     if reading is None or reading['status'] != 'ok':
-        return []
+        return found
     ahead = reading['data'].get('ahead') or {}
     until = day_of(ahead.get('to')) if ahead.get('status') == 'ok' else None
     if until is None:
-        return []
-    return [f"coverage: Ahead already covers the calendar through {ahead['to']}; "
-            'say what it covers instead'
-            for name in AHEAD.findall(visible) if until > weekday_date(now, name) + timedelta(days=1)]
+        return found
+    return found + [f"coverage: Ahead already covers the calendar through {ahead['to']}; "
+                    'say what it covers instead'
+                    for day in days if until > day + timedelta(days=1)]
 
 
 def meetings(db, groups, now):

@@ -92,6 +92,36 @@ class ClaimTests(unittest.TestCase):
             self.accepted(st.db, "Can't see: calendar after Mon.")
             self.assertEqual(self.today_rows(st.db), 1)
 
+    def test_cant_see_calendar_refused_beyond_the_planning_window(self):
+        # The 24-month sync horizon is not an unknown (F-181: day close 28 Nov 2026).
+        with self.store('horizon') as st:
+            self.seed(st.db, 'calendars', dict(events=[], ahead=dict(
+                status='ok', day='2026-10-20', **{'from': '2026-10-23T00:00:00+03:00',
+                'to': '2028-10-20T00:00:00+03:00'})))
+            for stated in ('27 Nov 2028', '2028-11-27', '27 Sep'):
+                reason = self.refused(st.db, f"Can't see: calendar after {stated}.")
+                self.assertIn('claim check: coverage: the calendar beyond the planning window (ends ', reason)
+                self.assertIn(') is not an unknown; drop the line', reason)
+            self.assertEqual(self.today_rows(st.db), 0)
+        with self.store('no_sense') as st:
+            self.assertIn('beyond the planning window',
+                          self.refused(st.db, "Can't see: calendar after 27 Nov 2028."))
+
+    def test_cant_see_calendar_dated_inside_the_planning_window(self):
+        inside = (self.now + timedelta(days=1)).strftime('%d %b %Y')  # 21 Oct 2026
+        with self.store('failed_ahead') as st:
+            self.seed(st.db, 'calendars', dict(events=[], ahead=dict(
+                status='failed', day='2026-10-20', reason='read failed')))
+            self.accepted(st.db, f"Can't see: calendar after {inside}.")
+            self.accepted(st.db, "Can't see: calendar after 2026-10-21.")
+            self.accepted(st.db, "Can't see: calendar after 31 Feb 2030.")  # not a date: not this claim
+            self.assertEqual(self.today_rows(st.db), 3)
+        with self.store('covered') as st:
+            self.seed(st.db, 'calendars', dict(events=[], ahead=dict(
+                status='ok', day='2026-10-20', **{'from': '2026-10-23T00:00:00+03:00',
+                'to': '2028-10-01T00:00:00+03:00'})))
+            self.assertIn('2028-10-01', self.refused(st.db, f"Can't see: calendar after {inside}."))
+
     def event(self, start, summary, transparency=None, event_key=None, all_day=False):
         moment = dict(dateTime=start) if not all_day else dict(date=start)
         end = (datetime.fromisoformat(start) + timedelta(hours=1)).isoformat()
