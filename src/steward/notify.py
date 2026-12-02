@@ -79,6 +79,13 @@ def interrupt_status(db, now, cap=3):
 LINK = re.compile(r'\[([^\]\n]+)\]\((https?://(?:[^\s<>()]|\([^\s<>()]*\))+)\)')
 BARE = re.compile(r'(?i)(?:https?://|www\.)')
 BOLD = re.compile(r'\*\*((?:(?!\*\*).)+)\*\*', re.S)
+# Telegram auto-links a bare file name as a domain (F-68); inside <code> it does not.
+FILE_NAME = re.compile(r'(?<![\w.@-])[\w.-]*[^\W\d_][\w.-]*\.(?:md|py|sh|txt|json|pdf|csv|html|toml|yaml|yml|log|ai|io|app|dev)'
+                       r'(?![\w/-]|\.\w)')
+
+
+def escaped(text):
+    return FILE_NAME.sub(lambda match: '<code>' + match[0] + '</code>', html.escape(text))
 
 
 def plain_text(text, start, stop, bold):
@@ -87,11 +94,11 @@ def plain_text(text, start, stop, bold):
     for match in bold:
         if not start <= match.start() < match.end() <= stop:
             continue
-        pieces.extend((html.escape(text[end:match.start()]),
+        pieces.extend((escaped(text[end:match.start()]),
                        '<b>' + html.escape(match[1]) + '</b>'))
         visible.extend((text[end:match.start()], match[1]))
         end = match.end()
-    pieces.append(html.escape(text[end:stop]))
+    pieces.append(escaped(text[end:stop]))
     visible.append(text[end:stop])
     return ''.join(pieces), ''.join(visible)
 

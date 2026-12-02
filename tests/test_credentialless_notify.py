@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import test_jobs
 from steward import cli, intent
-from steward.notify import api as actual_api, flush, interrupt_data, interrupt_status, notification_status, notify
+from steward.notify import api as actual_api, flush, interrupt_data, interrupt_status, notification_status, notify, render
 from steward.state import writer
 
 NOW = test_jobs.NOW
@@ -22,6 +22,16 @@ class CredentiallessNotifyTests(unittest.TestCase):
         os.environ.pop('STEWARD_TELEGRAM_BOT_TOKEN', None)
         self.enterContext(patch('steward.notify.binding', return_value={'chat_id': -1, 'topics': {'Talk': 6}}))
         return self.enterContext(patch('steward.notify.api', side_effect=AssertionError('provider attempted')))
+
+    def test_file_names_render_as_code_not_links(self):
+        # F-68: Telegram auto-links a bare file name in an HTML message.
+        text = ('Read notes.md and bin/run.sh, e.g. 3.5 h on R&D; '
+                '[the plan.md page](https://example.test/a/plan.md) **bold**')
+        with writer(self.root) as st:
+            formatted, visible = render(st.db, text, NOW)
+        self.assertEqual(formatted, 'Read <code>notes.md</code> and bin/<code>run.sh</code>, e.g. 3.5 h on R&amp;D; '
+                         '<a href="https://example.test/a/plan.md">the plan.md page</a> <b>bold</b>')
+        self.assertEqual(visible, 'Read notes.md and bin/run.sh, e.g. 3.5 h on R&D; the plan.md page bold')
 
     def test_immediate_talk_cli_queues_without_attempt_then_tick_sends_once(self):
         provider = self.job_environment()

@@ -1,6 +1,6 @@
 """Deterministic checks that a Today message does not restate a fact the state contradicts.
 
-Only the five shapes the owner has seen go wrong are checked; each is a short regex over
+Only the six shapes the owner has seen go wrong are checked; each is a short regex over
 the visible text, so a wording the model invents is never guessed at.
 """
 from calendar import monthrange
@@ -27,6 +27,8 @@ DUE = re.compile(r'\bdue (' + '|'.join(WEEKDAYS) + r')(?: (\d{1,2}))?\b')
 PAST_TENSE = re.compile(r'\b(?:was|were|overdue|past)\b', re.I)
 SEE = re.compile(r"^Can['’]t see")
 LIMIT = re.compile(r"^(?:Can['’]t see|Not placed)")
+DAY_TIME = re.compile(r'\b(' + '|'.join(WEEKDAYS) + r') (\d{1,2}):(\d{2})\b')
+TODAY_TIME = re.compile(r'\b(\d{1,2}):(\d{2}) today\b|\btoday (\d{1,2}):(\d{2})\b', re.I)
 LINKED_END = re.compile(r'\]\([^)\s]+\)\s*$')
 
 
@@ -38,7 +40,7 @@ def refusals(db, text, now):
               for block in re.split(r'\n[ \t]*\n', visible)]
     groups = [group for group in groups if group]
     found = (finds(db, visible, now) + coverage(db, visible, now) + meetings(db, groups, now)
-             + due_tense(db, groups, now) + limits(text, groups))
+             + due_tense(db, groups, now) + timed(db, visible, now) + limits(text, groups))
     return list(dict.fromkeys(found))
 
 
@@ -178,6 +180,30 @@ def due_tense(db, groups, now):
         if past and not [due for due in (day_of(value) for value in dues) if due == upcoming]:
             found.append(f"due {name}: the deadline was {max(past):%a %d %b}; "
                          "say 'was due' or 'overdue'")
+    return found
+
+
+def timed(db, visible, now):
+    """A stated '<Weekday> HH:MM' or 'HH:MM today' must be an event start or an item's due time."""
+    calendar, gsd = sense(db, 'calendars'), sense(db, 'gsd')
+    if not (calendar and gsd and calendar['status'] == gsd['status'] == 'ok'):
+        return []
+    ahead = calendar['data'].get('ahead') or {}
+    starts = [e['start'].get('dateTime') for e in (calendar['data'].get('events') or []) + (ahead.get('events') or [])
+              if isinstance(e.get('start'), dict)]
+    dues = [item.get('due_at') for key in ('deadlines', 'horizon_deadlines')
+            for item in (gsd['data'].get(key) or [])]
+    known = {(local.date(), local.hour, local.minute)
+             for local in (moment.astimezone(local_zone())
+                           for moment in (at(value) for value in starts + dues) if moment is not None)}
+    found = []
+    for line in [line.strip() for line in visible.split('\n') if not LIMIT.match(line.strip())]:
+        if PAST_TENSE.search(line):  # a weekday resolves forward; a past event is not checked
+            continue
+        stated = [(weekday_date(now, m[1]), int(m[2]), int(m[3])) for m in DAY_TIME.finditer(line)]
+        stated += [(local_day(now), int(m[1] or m[3]), int(m[2] or m[4])) for m in TODAY_TIME.finditer(line)]
+        found += [f'timed: {day:%a %d %b} {hour:02d}:{minute:02d} matches no calendar event or gsd item; '
+                  'drop or correct it' for day, hour, minute in stated if (day, hour, minute) not in known]
     return found
 
 

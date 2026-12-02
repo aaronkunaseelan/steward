@@ -168,6 +168,52 @@ class ClaimTests(unittest.TestCase):
             self.accepted(st.db, 'AWS review: due Thu 19, still open')
             self.assertEqual(self.today_rows(st.db), 2)
 
+    def test_stated_time_must_be_an_event_or_item(self):
+        # F-181: the 1 Dec 2026 orientation said 'Fievos Thu 11:15'; nothing was at that time.
+        text = 'Hiring: Fievos Thu 11:15'
+        other = self.event('2026-10-22T16:15:00+03:00', 'Synthetic interview')
+        with self.store('none') as st:
+            self.seed(st.db, 'calendars', dict(events=[other]))
+            self.seed(st.db, 'gsd', dict(deadlines=[], horizon_deadlines=[]))
+            self.assertIn('claim check: timed: Thu 22 Oct 11:15 matches no calendar event or gsd item; '
+                          'drop or correct it', self.refused(st.db, text))
+            self.assertEqual(self.today_rows(st.db), 0)
+            # A bare time and a limit line are not this claim.
+            self.accepted(st.db, "Lunch at 12:30\n\nNot placed: writing Thu 11:15")
+            # A past event resolves to the next weekday; past tense is not checked.
+            self.accepted(st.db, "Fievos was Thu 11:15")
+        with self.store('event') as st:
+            block = self.event('2026-10-22T08:15:00+00:00', 'Synthetic interview',
+                               transparency='transparent', event_key='block-key')
+            self.seed(st.db, 'calendars', dict(events=[other, block]))
+            self.seed(st.db, 'gsd', dict(deadlines=[], horizon_deadlines=[]))
+            self.accepted(st.db, text)
+        with self.store('item') as st:
+            self.seed(st.db, 'calendars', dict(events=[other]))
+            self.seed(st.db, 'gsd', dict(deadlines=[], horizon_deadlines=[dict(
+                id='hire', title='Synthetic call', state='ready', next_actor='me',
+                due_at='2026-10-22T11:15:00+03:00')]))
+            self.accepted(st.db, text)
+
+    def test_stated_time_today(self):
+        today = self.event('2026-10-20T13:15:00+03:00', 'Synthetic interview')
+        with self.store('today') as st:
+            self.seed(st.db, 'calendars', dict(events=[today]))
+            self.seed(st.db, 'gsd', dict(deadlines=[], horizon_deadlines=[]))
+            self.accepted(st.db, 'Hiring: Kamto 13:15 today')
+            self.accepted(st.db, 'Hiring: Kamto today 13:15')
+            self.assertIn('timed: Tue 20 Oct 13:45', self.refused(st.db, 'Hiring: Kamto 13:45 today'))
+
+    def test_stated_time_skipped_without_both_senses(self):
+        with self.store('failed') as st:
+            senses.save(st.db, {'calendars': dict(status='unknown', reason='read failed')}, self.now,
+                        jobs.change(st.db, 'tick', self.now, 'tick'))
+            self.seed(st.db, 'gsd', dict(deadlines=[], horizon_deadlines=[]))
+            self.accepted(st.db, 'Hiring: Fievos Thu 11:15')
+        with self.store('no_gsd') as st:
+            self.seed(st.db, 'calendars', dict(events=[]))
+            self.accepted(st.db, 'Hiring: Fievos Thu 11:15')
+
     def test_limits_only_in_last_group(self):
         with self.store('middle') as st:
             reason = self.refused(st.db, 'Headline\n\nNot placed: two blocks\n\nClosing line')
