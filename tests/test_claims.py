@@ -169,7 +169,8 @@ class ClaimTests(unittest.TestCase):
             self.assertEqual(self.today_rows(st.db), 2)
 
     def test_stated_time_must_be_an_event_or_item(self):
-        # F-181: the 1 Dec 2026 orientation said 'Fievos Thu 11:15'; nothing was at that time.
+        # F-181: the 1 Dec 2026 day close said 'Fievos Thu 11:15'; the time was an emailed offer,
+        # not on the calendar.
         text = 'Hiring: Fievos Thu 11:15'
         other = self.event('2026-10-22T16:15:00+03:00', 'Synthetic interview')
         with self.store('none') as st:
@@ -194,6 +195,62 @@ class ClaimTests(unittest.TestCase):
                 id='hire', title='Synthetic call', state='ready', next_actor='me',
                 due_at='2026-10-22T11:15:00+03:00')]))
             self.accepted(st.db, text)
+
+    def test_stated_time_grounded_by_a_logged_activity(self):
+        # F-181: the 1 Dec day close said 'strength + cycling ~15:00 today'; Garmin logged 15:01 EET.
+        text = 'Movement: strength + cycling ~15:00 today'
+        session = dict(start='2026-10-20T12:01:00+00:00', type='strength_training', duration_s=1800)
+        with self.store('logged') as st:
+            self.seed(st.db, 'calendars', dict(events=[]))
+            self.seed(st.db, 'gsd', dict(deadlines=[], horizon_deadlines=[]))
+            self.seed(st.db, 'health', dict(week=[session], last_activity=session))
+            self.accepted(st.db, text)
+            self.assertIn('claim check: timed: Tue 20 Oct 17:00',
+                          self.refused(st.db, 'Movement: strength ~15:00 today\n\nCycling ~17:00 today'))
+        with self.store('last_only') as st:
+            self.seed(st.db, 'calendars', dict(events=[]))
+            self.seed(st.db, 'gsd', dict(deadlines=[], horizon_deadlines=[]))
+            self.seed(st.db, 'health', dict(week=[], last_activity=session))
+            self.accepted(st.db, text)
+        with self.store('no_activity') as st:
+            self.seed(st.db, 'calendars', dict(events=[]))
+            self.seed(st.db, 'gsd', dict(deadlines=[], horizon_deadlines=[]))
+            self.seed(st.db, 'health', dict(week=[], last_activity=None))
+            self.assertIn('claim check: timed: Tue 20 Oct 15:00', self.refused(st.db, text))
+            self.assertEqual(self.today_rows(st.db), 0)
+            # 16:00 local is over 30 minutes from 15:00: not a grounding.
+            far = dict(session, start='2026-10-20T13:00:00+00:00')
+            self.seed(st.db, 'health', dict(week=[far], last_activity=far))
+            self.assertIn('claim check: timed: Tue 20 Oct 15:00', self.refused(st.db, text))
+
+    def test_stated_time_checked_when_health_is_unknown(self):
+        activity = dict(start='2026-10-20T12:01:00+00:00', type='strength_training', duration_s=1800)
+        with self.store('unknown') as st:
+            self.seed(st.db, 'calendars', dict(events=[]))
+            self.seed(st.db, 'gsd', dict(deadlines=[], horizon_deadlines=[]))
+            self.seed(st.db, 'health', dict(week=[activity], last_activity=activity))
+            senses.save(st.db, {'health': dict(status='unknown', reason='read failed')}, self.now,
+                        jobs.change(st.db, 'tick', self.now, 'tick'))
+            self.assertIn('claim check: timed: Tue 20 Oct 15:00',
+                          self.refused(st.db, 'Movement: strength ~15:00 today'))
+        with self.store('calendar') as st:
+            # The calendar still grounds it.
+            self.seed(st.db, 'calendars', dict(events=[self.event('2026-10-20T12:00:00+00:00',
+                                                                  'Synthetic session')]))
+            self.seed(st.db, 'gsd', dict(deadlines=[], horizon_deadlines=[]))
+            senses.save(st.db, {'health': dict(status='unknown', reason='read failed')}, self.now,
+                        jobs.change(st.db, 'tick', self.now, 'tick'))
+            self.accepted(st.db, 'Movement: strength ~15:00 today')
+
+    def test_stated_time_skipped_when_the_line_says_not_on_the_calendar(self):
+        # F-181: 'Fievos Thu 11:15: not on your calendar yet' (an emailed offer) is not a contradiction.
+        with self.store('offer') as st:
+            self.seed(st.db, 'calendars', dict(events=[]))
+            self.seed(st.db, 'gsd', dict(deadlines=[], horizon_deadlines=[]))
+            self.accepted(st.db, 'Fievos Thu 11:15: not on your calendar yet')
+            self.accepted(st.db, 'Fievos Thu 11:15: not on the calendar')
+            self.assertIn('claim check: timed: Thu 22 Oct 11:15',
+                          self.refused(st.db, 'Fievos Thu 11:15: nothing booked yet'))
 
     def test_stated_time_today(self):
         today = self.event('2026-10-20T13:15:00+03:00', 'Synthetic interview')

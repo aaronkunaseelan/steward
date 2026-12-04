@@ -4,7 +4,7 @@ Only the six shapes the owner has seen go wrong are checked; each is a short reg
 the visible text, so a wording the model invents is never guessed at.
 """
 from calendar import monthrange
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 import json
 import re
 
@@ -25,6 +25,8 @@ AHEAD_DATED = re.compile(r"Can['’]t see: calendar after (\d{4}-\d{2}-\d{2}|\d{
 NO_MEETINGS = re.compile(r'no[- ]meetings', re.I)
 DUE = re.compile(r'\bdue (' + '|'.join(WEEKDAYS) + r')(?: (\d{1,2}))?\b')
 PAST_TENSE = re.compile(r'\b(?:was|were|overdue|past)\b', re.I)
+NOT_ON_CALENDAR = re.compile(r'\bnot (?:yet )?on (?:your |the )?calendar\b', re.I)
+ACTIVITY_NEARBY = timedelta(minutes=30)
 SEE = re.compile(r"^Can['’]t see")
 LIMIT = re.compile(r"^(?:Can['’]t see|Not placed)")
 DAY_TIME = re.compile(r'\b(' + '|'.join(WEEKDAYS) + r') (\d{1,2}):(\d{2})\b')
@@ -184,8 +186,9 @@ def due_tense(db, groups, now):
 
 
 def timed(db, visible, now):
-    """A stated '<Weekday> HH:MM' or 'HH:MM today' must be an event start or an item's due time."""
-    calendar, gsd = sense(db, 'calendars'), sense(db, 'gsd')
+    """A stated '<Weekday> HH:MM' or 'HH:MM today' must be an event start, an item's due time
+    or an activity Garmin logged nearby."""
+    calendar, gsd, health = sense(db, 'calendars'), sense(db, 'gsd'), sense(db, 'health')
     if not (calendar and gsd and calendar['status'] == gsd['status'] == 'ok'):
         return []
     ahead = calendar['data'].get('ahead') or {}
@@ -193,17 +196,35 @@ def timed(db, visible, now):
               if isinstance(e.get('start'), dict)]
     dues = [item.get('due_at') for key in ('deadlines', 'horizon_deadlines')
             for item in (gsd['data'].get(key) or [])]
+    zone = local_zone()
     known = {(local.date(), local.hour, local.minute)
-             for local in (moment.astimezone(local_zone())
+             for local in (moment.astimezone(zone)
                            for moment in (at(value) for value in starts + dues) if moment is not None)}
+    # A logged session is a real time even though no calendar holds it. An unread health sense only
+    # removes this grounding; the calendar and gsd match above still applies.
+    logged = ((health['data'].get('week') or []) + [health['data'].get('last_activity')]
+              if health and health['status'] == 'ok' else [])
+    activities = [moment for moment in (at(entry.get('start')) for entry in logged
+                                        if isinstance(entry, dict)) if moment is not None]
+    activities = [moment.astimezone(zone) for moment in activities]
+
+    def grounded(day, hour, minute):
+        if (day, hour, minute) in known:
+            return True
+        stated_at = datetime.combine(day, time(hour, minute), zone)
+        return any(activity.date() == day and abs(activity - stated_at) <= ACTIVITY_NEARBY
+                   for activity in activities)
+
     found = []
     for line in [line.strip() for line in visible.split('\n') if not LIMIT.match(line.strip())]:
         if PAST_TENSE.search(line):  # a weekday resolves forward; a past event is not checked
             continue
+        if NOT_ON_CALENDAR.search(line):  # the line itself says no sense carries that time
+            continue
         stated = [(weekday_date(now, m[1]), int(m[2]), int(m[3])) for m in DAY_TIME.finditer(line)]
         stated += [(local_day(now), int(m[1] or m[3]), int(m[2] or m[4])) for m in TODAY_TIME.finditer(line)]
         found += [f'timed: {day:%a %d %b} {hour:02d}:{minute:02d} matches no calendar event or gsd item; '
-                  'drop or correct it' for day, hour, minute in stated if (day, hour, minute) not in known]
+                  'drop or correct it' for day, hour, minute in stated if not grounded(day, hour, minute)]
     return found
 
 
